@@ -163,3 +163,32 @@ def export_all(df: pd.DataFrame) -> None:
     hist[asof] = {pid: r.head(10)[["code", "name", "close", "score"]].to_dict("records") for pid, r in results.items()}
     _dump("history.json", hist)
     logger.info("export 완료: %s, 상세 %d종목", asof, n_detail)
+    try:
+        stamp_assets()
+    except Exception as e:  # noqa: BLE001 — 캐시 표시 실패가 export 를 막지 않게
+        logger.warning("자산 버전 표시 실패: %s", e)
+
+
+def stamp_assets() -> None:
+    """index.html 의 js·css 주소 뒤에 파일 내용 해시(?v=...)를 붙인다.
+    GitHub Pages 가 파일을 10분간 캐시해서, 코드를 고쳐도 브라우저가 옛 파일을 쓰는 문제를 막기 위함.
+    파일이 바뀔 때만 주소가 바뀌므로 바뀌지 않은 파일은 캐시를 그대로 쓴다."""
+    import hashlib
+    import re
+    docs = DOCS_DATA.parent
+    idx = docs / "index.html"
+    if not idx.exists():
+        return
+    html = idx.read_text(encoding="utf-8")
+
+    def sub(m):
+        attr, name = m.group(1), m.group(2)
+        f = docs / name
+        if not f.exists():
+            return m.group(0)
+        h = hashlib.md5(f.read_bytes()).hexdigest()[:8]
+        return f'{attr}="{name}?v={h}"'
+
+    new = re.sub(r'(src|href)="([\w.-]+\.(?:js|css))(?:\?v=[0-9a-f]+)?"', sub, html)
+    if new != html:
+        idx.write_text(new, encoding="utf-8")
