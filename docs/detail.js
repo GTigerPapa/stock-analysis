@@ -544,16 +544,19 @@
     const canFloat = !!o.mj && rows.every(r => r.mj < 99);
     if (seg) seg.style.display = canFloat ? "" : "none";
     const isFloat = canFloat && mode !== "all";
-    // 화면에 그릴 값(v) — 유통주식 기준이면 (100 − 최대주주)로 나눠 다시 100%로
-    const view = rows.map(r => { const k = isFloat ? 100 / (100 - r.mj) : 1; return { t: r.t, mj: isFloat ? 0 : r.mj, np: r.np * k, fr: r.fr * k, ot: r.ot * k, raw: r }; });
+    // 유통주식 기준: 비율은 실제 지분율 그대로 두고, 세로축 아래쪽을 '유통되지 않는 최대주주 측 몫'까지 잘라 낸다.
+    // (기간 중 최대주주 측 최저치를 바닥으로 → 유통 주식 부분이 화면을 채우되 크기는 실제 비율과 같음)
+    const view = rows.map(r => ({ t: r.t, mj: r.mj, np: r.np, fr: r.fr, ot: r.ot, raw: r }));
+    const lo = isFloat ? Math.max(0, Math.floor(Math.min(...rows.map(r => r.mj)))) : 0;
+    const flt = r => 100 - r.mj;  // 그 시점 유통 주식 비율
     const LAY = [
-      ["mj", o.mj ? `최대주주 (${o.mj.n} 외)` : "최대주주", isDark() ? "#7f95b3" : "#5d7594", !!o.mj && !isFloat],
+      ["mj", o.mj ? `최대주주 측 (${o.mj.n} 외${isFloat ? " · 유통 안 됨" : ""})` : "최대주주", isDark() ? "#7f95b3" : "#5d7594", !!o.mj],
       ["np", "국민연금", "#8b5cf6", !!o.np],
       ["fr", overlap ? "외국인 (최대주주 제외)" : "외국인", FR(), true],
       ["ot", "기타 (국내 기관·개인 등)", isDark() ? "#3a4047" : "#dcdad4", true],
     ].filter(l => l[3]);
     const W = 720, H = 270, L = 40, R = 14, T = 10, B = 24, n = view.length;
-    const X = i => L + i / (n - 1) * (W - L - R), Y = v => T + (1 - v / 100) * (H - T - B);
+    const X = i => L + i / (n - 1) * (W - L - R), Y = v => T + (1 - (Math.max(lo, v) - lo) / (100 - lo)) * (H - T - B);
     let s = `<svg viewBox="0 0 ${W} ${H}" class="own">`;
     let base = view.map(() => 0);
     LAY.forEach(([k, , color]) => {
@@ -563,20 +566,21 @@
       s += `<polyline points="${up.join(" ")}" fill="none" stroke="${css("--panel") || "#fff"}" stroke-width="1"/>`;
       base = top;
     });
-    [0, 25, 50, 75, 100].forEach(v => s += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" class="pg" opacity=".45"/><text x="${L - 6}" y="${Y(v) + 4}" class="ax" text-anchor="end">${v}%</text>`);
+    const ticks = isFloat ? [lo, ...[10, 20, 30, 40, 50, 60, 70, 80, 90].filter(v => v > lo + (100 - lo) * 0.12), 100] : [0, 25, 50, 75, 100];
+    ticks.forEach(v => s += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" class="pg" opacity=".45"/><text x="${L - 6}" y="${Y(v) + 4}" class="ax" text-anchor="end">${v}%</text>`);
     let lastQ = "";
     view.forEach((r, i) => { const m = +r.t.slice(5, 7), q = r.t.slice(0, 5) + Math.ceil(m / 3); if (q !== lastQ) { if (lastQ && i < n - 3) s += `<text x="${X(i)}" y="${H - 6}" class="ax" text-anchor="middle">${r.t.slice(2, 4)}.${String((Math.ceil(m / 3) - 1) * 3 + 1).padStart(2, "0")}</text>`; lastQ = q; } });
     const cw = (W - L - R) / (n - 1), p1 = v => v.toFixed(v >= 10 ? 1 : 2) + "%";
-    // 유통주식 기준일 때는 화면 비율 뒤에 실제 지분율을 괄호로 함께 표시
-    const both = (r, k) => isFloat ? `${p1(r[k])} (지분율 ${p1(r.raw[k])})` : p1(r[k]);
-    view.forEach((r, i) => s += `<rect x="${(X(i) - cw / 2).toFixed(1)}" y="${T}" width="${cw.toFixed(1)}" height="${H - T - B}" fill="transparent"><title>${r.t}${isFloat ? `\n최대주주 ${p1(r.raw.mj)} 제외 · 유통 ${p1(100 - r.raw.mj)} = 100%` : ""}\n${LAY.map(([k, name]) => `${name} ${both(r, k)}`).join("\n")}</title></rect>`);
+    // 유통주식 기준일 때는 실제 지분율 뒤에 '유통 주식 중 몇 %'를 괄호로 함께 표시 (최대주주 측은 제외)
+    const both = (r, k) => isFloat && k !== "mj" ? `${p1(r[k])} (유통 주식 중 ${p1(r[k] / flt(r) * 100)})` : p1(r[k]);
+    view.forEach((r, i) => s += `<rect x="${(X(i) - cw / 2).toFixed(1)}" y="${T}" width="${cw.toFixed(1)}" height="${H - T - B}" fill="transparent"><title>${r.t}${isFloat ? `\n유통 주식 ${p1(flt(r))} (최대주주 측 ${p1(r.mj)} 제외)` : ""}\n${LAY.map(([k, name]) => `${name} ${both(r, k)}`).join("\n")}</title></rect>`);
     const a = view[0], z = view[n - 1];
     const leg = LAY.map(([k, name, color]) => {
       const dv = z[k] - a[k];
-      return `<span><i style="background:${color}"></i>${esc(name)} <b>${p1(z[k])}</b>${isFloat ? ` <span class="mut">(지분율 ${p1(z.raw[k])})</span>` : ""} <span class="${fmt.cls(dv)}">${dv > 0 ? "+" : ""}${dv.toFixed(2)}p</span></span>`;
+      return `<span><i style="background:${color}"></i>${esc(name)} <b>${p1(z[k])}</b>${isFloat && k !== "mj" ? ` <span class="mut">(유통 주식 중 ${p1(z[k] / flt(z) * 100)})</span>` : ""} <span class="${fmt.cls(dv)}">${dv > 0 ? "+" : ""}${dv.toFixed(2)}p</span></span>`;
     }).join("");
     const notes = [];
-    if (isFloat) notes.push(`<b>유통주식 기준</b>: ${esc(o.mj.n)} 외 최대주주 측 ${p1(z.raw.mj)}를 뺀 나머지 ${p1(100 - z.raw.mj)}를 100%로 환산`);
+    if (isFloat) notes.push(`<b>유통주식 기준</b>: 세로축은 실제 지분율이고, 아래쪽 ${lo}%까지는 유통되지 않는 ${esc(o.mj.n)} 외 최대주주 측 몫(현재 ${p1(z.mj)})이라 잘라 냄 → 위쪽 ${p1(flt(z))}가 실제로 거래되는 주식. 자사주는 아직 따로 집계하지 않음`);
     notes.push(`증감(p) = ${a.t} 대비`);
     if (!o.mj && !o.np) notes.push("최대주주·국민연금은 DART 5% 보고가 수집된 뒤 표시됩니다(.env 에 DART_API_KEY 필요, 주 1회 갱신)");
     else {

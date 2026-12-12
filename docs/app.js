@@ -227,6 +227,10 @@ function posBlockUS(o, fx) {
 function renderOverseas() {
   const ov = state.latest.overseas || {}, items = ov.items || [], fx = ov.fx;
   const el = $("#overseasCards"); if (!el) return;
+  // 처분해서 목록에서 빠진 해외 종목의 평단·수량은 이 기기에서도 지운다
+  const keep = new Set(items.map(o => "US:" + o.code)), pos = loadPos();
+  const gone = Object.keys(pos).filter(k => k.startsWith("US:") && !keep.has(k));
+  if (gone.length) { gone.forEach(k => delete pos[k]); savePos(pos); }
   if (!items.length) { el.innerHTML = ""; return; }
   el.innerHTML = `<div class="ov-h">해외 보유 <span class="mut small">네이버 해외주식 · 미국 정규장 종가 기준${fx?.rate ? ` · 원/달러 ${fmt.n(fx.rate, 2)} (${fx.date})` : ""}</span></div>` + items.map(o => {
     const ck = (ok, t) => `<div class="ck"><span class="ck-l">${t[0]}</span><span class="ck-v">${t[1]}</span><span class="badge ${ok == null ? "st-na" : ok ? "st-good" : "st-bad"}">${ok == null ? "–" : ok ? "위" : "아래"}</span></div>`;

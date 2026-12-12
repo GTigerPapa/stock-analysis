@@ -9,6 +9,16 @@
   const save = () => { try { localStorage.setItem("lmap.v1", JSON.stringify(L)); } catch (e) { /* 무시 */ } };
   let tip;
   const XMAX = 10, YMIN = -100, YMAX = 150;  // 가로는 제곱근 눈금(0~3 구간을 넓게), 범위 밖 값은 가장자리에 빈 원으로
+  const SX = Math.sqrt(XMAX);
+  // 확대 상태: 보이는 범위 (가로는 제곱근 단위). null = 전체
+  let V = null, geo = null, drag = null, panned = false, raf = 0;
+  const view = () => V || { x0: 0, x1: SX, y0: YMIN, y1: YMAX };
+  const later = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); };
+  function setView(x0, x1, y0, y1) {
+    const w = Math.min(SX, Math.max(0.15, x1 - x0)), h = Math.min(YMAX - YMIN, Math.max(8, y1 - y0));
+    x0 = Math.max(0, Math.min(SX - w, x0)); y0 = Math.max(YMIN, Math.min(YMAX - h, y0));
+    V = (w >= SX - 1e-6 && h >= YMAX - YMIN - 1e-6) ? null : { x0, x1: x0 + w, y0, y1: y0 + h };
+  }
 
   function showTip(e, r) {
     const z = r.lynch_zone ? `<span class="badge ${r.lynch_zone_n > 0 ? "st-good" : r.lynch_zone_n < 0 ? "st-bad" : "st-na"}">${esc(r.lynch_zone)}</span>` : "";
@@ -37,12 +47,23 @@
     const W = Math.max(320, el.clientWidth), H = Math.round(Math.max(340, Math.min(560, W * 0.55)));
     const m = { l: 62, r: 14, t: 14, b: 40 }, iw = W - m.l - m.r, ih = H - m.t - m.b;
     const xmax = XMAX, cl = (v, a, b) => Math.max(a, Math.min(b, v));
-    const X = v => m.l + Math.sqrt(cl(v, 0, xmax)) / Math.sqrt(xmax) * iw;
-    const Y = v => m.t + (1 - (cl(v, YMIN, YMAX) - YMIN) / (YMAX - YMIN)) * ih;
+    const vw = view();
+    const X = v => m.l + (Math.sqrt(cl(v, 0, xmax)) - vw.x0) / (vw.x1 - vw.x0) * iw;
+    const Y = v => m.t + (1 - (cl(v, YMIN, YMAX) - vw.y0) / (vw.y1 - vw.y0)) * ih;
+    geo = { W, H, m, iw, ih };
     const mc = rows.map(r => r.marcap || 0).sort((a, b) => a - b);
     const R = r => Math.max(2.2, Math.min(W < 600 ? 9 : 14, Math.sqrt((r.marcap || 0) / 1e11) * (W < 600 ? 1.1 : 1.6)));
     rows = rows.slice().sort((a, b) => (b.marcap || 0) - (a.marcap || 0));  // 큰 점 먼저 → 작은 점이 위
-    const xt = [0, 0.5, 1, 1.5, 2, 3, 5, 10], yt = [-50, -35, -20, 0, 20, 50, 100, 150];
+    // 눈금: 확대하면 보이는 범위에 맞춰 촘촘하게
+    const inX = v => Math.sqrt(v) >= vw.x0 - 1e-9 && Math.sqrt(v) <= vw.x1 + 1e-9;
+    const xt = [];
+    (V ? [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6, 7, 8, 10] : [0, 0.5, 1, 1.5, 2, 3, 5, 10])
+      .filter(inX).forEach(v => { if (!xt.length || X(v) - X(xt[xt.length - 1]) >= 34) xt.push(v); });
+    let yt = [-50, -35, -20, 0, 20, 50, 100, 150];
+    if (V) {
+      const span = vw.y1 - vw.y0, st = [2, 5, 10, 20, 25, 50].find(s => span / s <= 8) || 50;
+      yt = []; for (let v = Math.ceil(vw.y0 / st) * st; v <= vw.y1; v += st) yt.push(v);
+    }
     const ref = (v, axis) => axis === "x"
       ? `<line x1="${X(v)}" x2="${X(v)}" y1="${m.t}" y2="${m.t + ih}" class="${v === 1 ? "lm-main" : "m-grid"}"/>`
       : `<line x1="${m.l}" x2="${m.l + iw}" y1="${Y(v)}" y2="${Y(v)}" class="${v === 0 ? "lm-main" : "m-grid"}"/>`;
@@ -61,11 +82,14 @@
     const good = rows.filter(r => !holds.has(r.code) && r.lynch_ratio >= 1.5 && r.lynch_gap <= -20).slice(0, W < 600 ? 5 : 10);
     let labels = holdRows.map(r => `<circle cx="${X(r.lynch_ratio)}" cy="${Y(r.lynch_gap)}" r="${R(r) + 5}" class="m-hold"/>`).join("");
     labels += holdRows.map(r => place(r, "m-hlabel", 12)).join("") + good.map(r => place(r, "m-label", 10.5)).join("");
-    const gx = X(1.5), gy = Y(-20), bx = X(1), by = Y(20);
+    const gx = Math.max(m.l, X(1.5)), gy = Math.max(m.t, Y(-20)), bx = Math.min(m.l + iw, X(1)), by = Math.min(m.t + ih, Y(20));
     el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" class="m-svg" role="img" aria-label="린치 지표와 적정가 대비 산점도">
       <defs><clipPath id="lmclip"><rect x="${m.l}" y="${m.t}" width="${iw}" height="${ih}"/></clipPath></defs>
-      <rect x="${gx}" y="${gy}" width="${m.l + iw - gx}" height="${m.t + ih - gy}" class="lm-good"/>
-      <rect x="${m.l}" y="${m.t}" width="${bx - m.l}" height="${by - m.t}" class="lm-bad"/>
+      <rect x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent" class="lm-bg"/>
+      <g clip-path="url(#lmclip)">
+      ${m.l + iw - gx > 0 && m.t + ih - gy > 0 ? `<rect x="${gx}" y="${gy}" width="${m.l + iw - gx}" height="${m.t + ih - gy}" class="lm-good"/>` : ""}
+      ${bx - m.l > 0 && by - m.t > 0 ? `<rect x="${m.l}" y="${m.t}" width="${bx - m.l}" height="${by - m.t}" class="lm-bad"/>` : ""}
+      </g>
       ${xt.map(v => ref(v, "x") + `<text x="${X(v)}" y="${H - 22}" class="m-tick" text-anchor="middle">${v}</text>`).join("")}
       ${yt.map(v => ref(v, "y") + `<text x="${m.l - 6}" y="${Y(v) + 4}" class="m-tick" text-anchor="end">${v > 0 ? "+" : ""}${v}%</text>`).join("")}
       <text x="${m.l + iw / 2}" y="${H - 4}" class="m-axis" text-anchor="middle">린치 지표 → (오른쪽일수록 성장·배당에 비해 쌈, 1 = 적정 · 제곱근 눈금)</text>
@@ -75,7 +99,9 @@
       <g class="m-dots lm-dots" clip-path="url(#lmclip)">${rows.map((r, i) => `<circle data-i="${i}" cx="${X(r.lynch_ratio).toFixed(1)}" cy="${Y(r.lynch_gap).toFixed(1)}" r="${R(r).toFixed(1)}" fill="${CAT[r.lynch_cat_n ?? 0][1]}"${r.lynch_ratio > xmax || r.lynch_ratio < 0 || r.lynch_gap > YMAX || r.lynch_gap < YMIN ? ` class="lm-clip" stroke="${CAT[r.lynch_cat_n ?? 0][1]}"` : ""}/>`).join("")}</g>
       <g clip-path="url(#lmclip)">${labels}</g>
       <g class="lm-hi" pointer-events="none"></g>
+      <text x="${m.l + iw - 6}" y="${m.t + 14}" class="m-tick" text-anchor="end">${V ? "확대 중 · 더블클릭하면 전체 보기" : "휠: 확대/축소 · 끌기: 이동"}</text>
     </svg>`;
+    bindZoom(el);
     el.querySelectorAll(".lm-dots circle").forEach(c => {
       const r = rows[+c.dataset.i], r0 = c.getAttribute("r");
       // 강조는 맨 위 별도 층에 겹쳐 그린다 (점 자체를 옮기면 클릭이 끊김)
@@ -101,6 +127,43 @@
     $("#lynchList").querySelectorAll("button").forEach(b => b.onclick = () => openDetail(b.dataset.code));
     const cb = $("#lmLiquid"); if (cb) { cb.checked = L.liquid; cb.onchange = e => { L.liquid = e.target.checked; save(); render(); }; }
   }
+
+  // ---- 확대/축소: 휠(커서 위치 기준), 끌어서 이동, 더블클릭으로 전체 보기 ----
+  function toData(svg, e) {
+    const b = svg.getBoundingClientRect(), { W, H, m, iw, ih } = geo, vw = view();
+    const px = (e.clientX - b.left) * W / b.width, py = (e.clientY - b.top) * H / b.height;
+    const fx = (px - m.l) / iw, fy = 1 - (py - m.t) / ih;
+    return { fx, fy, inside: fx >= 0 && fx <= 1 && fy >= 0 && fy <= 1, vw };
+  }
+  function bindZoom(el) {
+    const svg = el.querySelector("svg"); if (!svg) return;
+    svg.style.touchAction = V ? "none" : "pan-y";
+    svg.addEventListener("wheel", e => {
+      const d = toData(svg, e); if (!d.inside) return;
+      const k = e.deltaY < 0 ? 0.8 : 1.25;
+      if (k > 1 && !V) return;  // 이미 전체 보기에서 휠을 내리면 페이지가 그대로 스크롤되게
+      e.preventDefault(); hideTip();
+      const { vw, fx, fy } = d, cx = vw.x0 + fx * (vw.x1 - vw.x0), cy = vw.y0 + fy * (vw.y1 - vw.y0);
+      const nw = (vw.x1 - vw.x0) * k, nh = (vw.y1 - vw.y0) * k;
+      setView(cx - fx * nw, cx - fx * nw + nw, cy - fy * nh, cy - fy * nh + nh); later();
+    }, { passive: false });
+    svg.addEventListener("pointerdown", e => {
+      if (!V || e.button) return;  // 확대했을 때만 끌어서 이동
+      drag = { x: e.clientX, y: e.clientY, v: { ...V }, b: svg.getBoundingClientRect() }; panned = false;
+    });
+    svg.addEventListener("dblclick", e => { e.preventDefault(); V = null; hideTip(); render(); });
+    svg.addEventListener("click", e => { if (panned) { e.stopPropagation(); e.preventDefault(); panned = false; } }, true);
+  }
+  addEventListener("pointermove", e => {
+    if (!drag || !geo) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!panned && Math.hypot(dx, dy) < 4) return;
+    panned = true; hideTip();
+    const { W, H, iw, ih } = geo, v = drag.v;
+    const ux = dx * W / drag.b.width / iw * (v.x1 - v.x0), uy = dy * H / drag.b.height / ih * (v.y1 - v.y0);
+    setView(v.x0 - ux, v.x1 - ux, v.y0 + uy, v.y1 + uy); later();
+  });
+  addEventListener("pointerup", () => { drag = null; setTimeout(() => { panned = false; }, 0); });
 
   const _r = window.renderMap;
   window.renderMap = function () { if (_r) _r(); if ($("#tab-map")?.classList.contains("on")) render(); };
